@@ -3,9 +3,76 @@
 namespace App\Http\Controllers;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Http\Client\ConnectionException;
 
 class ApiController extends Controller
 {
+    public function initierTransaction(Request $request)
+    {
+        return $this->proxyTransactionApi('POST', '/transactions/initier', $request->only([
+            'type_billet',
+            'nombre_reel',
+            'nom_complet_client',
+            'numero_client',
+            'service',
+            'id_evenement',
+            'devise',
+        ]));
+    }
+
+    public function getRecapitulatifTransaction(string $reference)
+    {
+        return $this->proxyTransactionApi(
+            'GET',
+            '/transactions/' . rawurlencode($reference) . '/recapitulatif'
+        );
+    }
+
+    public function validerPaiementTransaction(string $reference)
+    {
+        return $this->proxyTransactionApi(
+            'POST',
+            '/transactions/' . rawurlencode($reference) . '/valider-paiement'
+        );
+    }
+
+    public function getConfirmationTransaction(string $reference)
+    {
+        return $this->proxyTransactionApi(
+            'GET',
+            '/transactions/' . rawurlencode($reference) . '/confirmation'
+        );
+    }
+
+    private function proxyTransactionApi(string $method, string $path, array $payload = [])
+    {
+        $baseUrl = rtrim((string) env('ENV_POINT_URL', ''), '/');
+
+        if ($baseUrl === '') {
+            return response()->json([
+                'status' => false,
+                'message' => 'Configuration API manquante.',
+            ], 500);
+        }
+
+        try {
+            $request = Http::acceptJson()->asJson();
+            $response = $method === 'POST'
+                ? $request->post($baseUrl . '/api/v1' . $path, $payload)
+                : $request->get($baseUrl . '/api/v1' . $path);
+        } catch (ConnectionException $exception) {
+            report($exception);
+
+            return response()->json([
+                'status' => false,
+                'message' => 'Impossible de joindre le service de paiement.',
+            ], 502);
+        }
+
+        return response($response->body(), $response->status())
+            ->header('Content-Type', $response->header('Content-Type', 'application/json'));
+    }
+
     // Récupérer tous les événements
     public function getEvenements()
     {
