@@ -1975,7 +1975,7 @@
     <script>
     lucide.createIcons();
 
-    const API_BASE = "{{ rtrim((string) env('ENV_POINT_URL', ''), '/') }}/api/v1";
+    const API_BASE = "/api/v1";
     const STORAGE_KEY = 'pending_transaction_reference';
     const THEME_STORAGE_KEY = 'kimia_ticket_theme';
     const POLLING_INTERVAL_MS = 4000;
