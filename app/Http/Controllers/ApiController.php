@@ -11,7 +11,7 @@ class ApiController extends Controller
     {
         $response = http::withOptions([
     'verify' => false,
-])->get(env('ENV_POINT_URL') . "/api/evenements");
+])->get(env('ENV_POINT_URL') . "/api/v1/evenements");
 
         if ($response->successful()) {
             $data = $response->json();
@@ -26,7 +26,7 @@ class ApiController extends Controller
     {
         $response = Http::withOptions   ([
     'verify' => false,
-])->get(env('ENV_POINT_URL') . "/api/evenements/{$short_url}");
+])->get(env('ENV_POINT_URL') . "/api/v1/evenements/{$short_url}");
 
         if ($response->successful()) {
             $data = $response->json();
@@ -61,7 +61,7 @@ public function sendDemandeEvenement(Request $request)
             'affiche',
             $request->file('affiche') ? file_get_contents($request->file('affiche')->getRealPath()) : null,
             $request->file('affiche') ? $request->file('affiche')->getClientOriginalName() : null
-        )->post(env('ENV_POINT_URL') . "/api/demande-evenement", [
+        )->post(env('ENV_POINT_URL') . "/api/v1/demande-evenement", [
             'nom_evenement' => $validated['nom_evenement'],
             'contact_organisateur' => $validated['contact_organisateur'],
             'description' => $validated['description'],
@@ -72,13 +72,55 @@ public function sendDemandeEvenement(Request $request)
         if ($response->successful()) {
             return redirect()->back()->with('success', 'Demande envoyée avec succès, vous serez contacté dans les plus brefs délais');
         } else {
-            return redirect()->back()->with('error', 'Erreur lors de l\'envoi : ');
+            return redirect()->back()->with('error', 'Erreur lors de l\'envoi.');
         }
 
     } catch (\Exception $e) {
-        return redirect()->back()->with('error', 'Exception rencontrée : ');
+        return redirect()->back()->with('error', 'Exception rencontrée.');
     }
 }
+
+public function telechargerBilletParCode(Request $request)
+{
+    $validated = $request->validate([
+        'transaction_reference' => 'required|string|max:100',
+    ]);
+
+    $baseUrl = rtrim((string) env('ENV_POINT_URL', ''), '/');
+    $reference = strtoupper(trim($validated['transaction_reference']));
+
+    if ($baseUrl === '') {
+        return redirect()->back()->withInput()->with('ticket_download_error', 'Configuration API manquante.');
+    }
+
+    try {
+        $confirmationResponse = Http::withOptions([
+            'verify' => false,
+        ])->get($baseUrl . '/api/v1/transactions/' . rawurlencode($reference) . '/confirmation');
+
+        $confirmationData = $confirmationResponse->json();
+
+        if (!$confirmationResponse->successful() || !($confirmationData['status'] ?? false)) {
+            $message = $confirmationData['message'] ?? 'Code transaction introuvable.';
+            return redirect()->back()->withInput()->with('ticket_download_error', $message);
+        }
+
+        $statut = strtolower((string) ($confirmationData['statut'] ?? ''));
+        if (!in_array($statut, ['paye', 'paye_sans_billet'], true)) {
+            return redirect()->back()->withInput()->with('ticket_download_error', 'Paiement non valide pour ce code transaction.');
+        }
+
+        $downloadUrl = (string) ($confirmationData['download_url'] ?? '');
+        if ($downloadUrl === '') {
+            return redirect()->back()->withInput()->with('ticket_download_error', 'Billet indisponible pour le moment.');
+        }
+
+        return redirect()->away($downloadUrl);
+    } catch (\Throwable $e) {
+        return redirect()->back()->withInput()->with('ticket_download_error', 'Impossible de télécharger le billet pour le moment.');
+    }
+}
+
     public function createDemandeEvenement(Request $request)
     {
         return view('demandeEvenement.create');
