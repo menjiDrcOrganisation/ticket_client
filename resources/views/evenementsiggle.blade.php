@@ -1595,9 +1595,17 @@
             </h2>
 
             <div class="ticket-selector-wrap ticket-selector-desktop">
+                @php
+                    $firstTicket = collect($evenement['type_billets'] ?? [])->first();
+                    $defaultTicketDevise = strtoupper((string) data_get(
+                        $firstTicket,
+                        'pivot.devise',
+                        data_get($firstTicket, 'devise', 'CDF')
+                    ));
+                @endphp
                 <div class="ticket-selector-head">
                     <p class="ticket-selector-label">Choisis tes billets</p>
-                    <span id="ticket-selector-devise" class="ticket-selector-devise">USD</span>
+                    <span id="ticket-selector-devise" class="ticket-selector-devise">{{ $defaultTicketDevise }}</span>
                 </div>
 
                 <div class="ticket-selector-list">
@@ -1606,7 +1614,7 @@
                             $ticketId = (string) ($billet['id'] ?? '');
                             $ticketType = $billet['nom_type'] ?? 'Standard';
                             $ticketPrice = (float) ($billet['pivot']['prix_unitaire'] ?? 0);
-                            $ticketDevise = $billet['pivot']['devise'] ?? 'USD';
+                            $ticketDevise = strtoupper((string) ($billet['pivot']['devise'] ?? $billet['devise'] ?? $defaultTicketDevise));
                             $ticketStockRaw = data_get($billet, 'pivot.quantite_disponible')
                                 ?? data_get($billet, 'pivot.quantite')
                                 ?? data_get($billet, 'pivot.stock')
@@ -1639,7 +1647,7 @@
                                     </p>
                                 </div>
                                 <div class="flex flex-col items-end gap-1">
-                                    <p class="ticket-selector-price">${{ number_format($ticketPrice, 2, '.', ',') }}</p>
+                                    <p class="ticket-selector-price">{{ number_format($ticketPrice, $ticketDevise === 'CDF' ? 0 : 2, ',', ' ') }} {{ $ticketDevise }}</p>
                                     <span class="ticket-selector-check" data-ticket-check="{{ $ticketId }}">
                                         <i data-lucide="check-circle-2"></i>
                                     </span>
@@ -1675,7 +1683,7 @@
 
                 <div class="ticket-selector-total">
                     <p class="ticket-selector-total-label">Total (<span id="ticket-selector-total-qty">0</span> billet)</p>
-                    <p id="ticket-selector-total-price" class="ticket-selector-total-value">$0.00</p>
+                    <p id="ticket-selector-total-price" class="ticket-selector-total-value">{{ number_format(0, $defaultTicketDevise === 'CDF' ? 0 : 2, ',', ' ') }} {{ $defaultTicketDevise }}</p>
                 </div>
 
                 <button id="ticket-selector-continue" type="button" class="ticket-selector-cta" disabled>
@@ -2140,8 +2148,7 @@
 
         document.getElementById('selected-ticket-type').value = ticketId;
 
-        document.getElementById('unit-price').textContent =
-            `${currentTicketPrice.toLocaleString('fr-FR')} ${currentTicketDevise}`;
+        document.getElementById('unit-price').textContent = formatTicketCurrency(currentTicketPrice, currentTicketDevise);
 
         document.getElementById('devise-display').value =
             currentTicketDevise === 'CDF' ? 'CDF' : 'USD';
@@ -2648,12 +2655,21 @@
     }
 
     // ====== CALCUL PRIX ======
+    function formatTicketCurrency(amount, devise) {
+        const currency = String(devise || 'CDF').toUpperCase();
+        const fractionDigits = currency === 'CDF' ? 0 : 2;
+
+        return `${Number(amount || 0).toLocaleString('fr-FR', {
+            minimumFractionDigits: fractionDigits,
+            maximumFractionDigits: fractionDigits
+        })} ${currency}`;
+    }
+
     function updateTotalPrice() {
         const qty = parseInt(document.getElementById('quantity').value) || 1;
         const total = currentTicketPrice * qty;
 
-        document.getElementById('total-price').textContent =
-            `${total.toLocaleString('fr-FR')} ${currentTicketDevise}`;
+        document.getElementById('total-price').textContent = formatTicketCurrency(total, currentTicketDevise);
     }
 
     function initializeTicketSelectorState() {
@@ -2675,7 +2691,7 @@
                     id: ticketId,
                     type: btn.getAttribute('data-ticket-type') || 'Standard',
                     price: parseFloat(btn.getAttribute('data-ticket-price') || '0') || 0,
-                    devise: btn.getAttribute('data-ticket-devise') || 'USD',
+                    devise: btn.getAttribute('data-ticket-devise') || 'CDF',
                     qty,
                 };
             }
@@ -2687,14 +2703,14 @@
         let totalQty = 0;
         let totalAmount = 0;
         const firstDeviseEl = document.querySelector('[data-stepper-action="plus"]');
-        let totalDevise = firstDeviseEl?.getAttribute('data-ticket-devise') || 'USD';
+        let totalDevise = firstDeviseEl?.getAttribute('data-ticket-devise') || 'CDF';
 
         const plusButtons = document.querySelectorAll('[data-stepper-action="plus"]');
         plusButtons.forEach((btn) => {
             const ticketId = btn.getAttribute('data-ticket-id');
             const qty = ticketSelectorState[ticketId] || 0;
             const price = parseFloat(btn.getAttribute('data-ticket-price') || '0') || 0;
-            const devise = btn.getAttribute('data-ticket-devise') || 'USD';
+            const devise = btn.getAttribute('data-ticket-devise') || 'CDF';
             const maxAttr = btn.getAttribute('data-ticket-max');
             const maxStock = maxAttr !== null && maxAttr !== '' ? Math.max(0, parseInt(maxAttr, 10) || 0) : null;
 
@@ -2755,7 +2771,7 @@
         }
 
         if (totalPriceEl) {
-            totalPriceEl.textContent = `${totalAmount.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${totalDevise}`;
+            totalPriceEl.textContent = formatTicketCurrency(totalAmount, totalDevise);
         }
 
         if (deviseEl) {
