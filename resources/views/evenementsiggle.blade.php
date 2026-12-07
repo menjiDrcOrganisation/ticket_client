@@ -2707,7 +2707,21 @@
             return;
         }
 
-        if (statut === 'en_attente' || statut === 'paiement_en_cours') {
+        // Commande créée mais paiement jamais lancé (page rechargée avant le clic sur « Payer ») :
+        // rien à suivre, on rend la main au client. Après un clic, le serveur passe immédiatement en paiement_en_cours.
+        if (statut === 'en_attente') {
+            stopPolling();
+            setAcheterDisabled(false);
+            if (btnConfirmerRecap) {
+                btnConfirmerRecap.style.display = 'block';
+                setLoading(btnConfirmerRecap, false);
+            }
+            openRecapModal();
+            setStatus('Votre commande est réservée. Confirmez le récapitulatif pour lancer le paiement.', 'info');
+            return;
+        }
+
+        if (statut === 'paiement_en_cours') {
             setLoading(btnConfirmerRecap, true, 'Vérification...');
             return;
         }
