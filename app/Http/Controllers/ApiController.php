@@ -9,6 +9,10 @@ class ApiController extends Controller
 {
     public function initierTransaction(Request $request)
     {
+        // Clé d'idempotence du navigateur : relayée si son format est valide (le backend la contrôle aussi).
+        $cle = (string) $request->header('Idempotency-Key', '');
+        $headers = preg_match('/^[A-Za-z0-9_\-]{8,64}$/', $cle) ? ['Idempotency-Key' => $cle] : [];
+
         return $this->proxyTransactionApi('POST', '/transactions/initier', $request->only([
             'type_billet',
             'nombre_reel',
@@ -17,7 +21,7 @@ class ApiController extends Controller
             'service',
             'id_evenement',
             'devise',
-        ]));
+        ]), $headers);
     }
 
     public function getRecapitulatifTransaction(string $reference)
@@ -44,7 +48,7 @@ class ApiController extends Controller
         );
     }
 
-    private function proxyTransactionApi(string $method, string $path, array $payload = [])
+    private function proxyTransactionApi(string $method, string $path, array $payload = [], array $headers = [])
     {
         $baseUrl = rtrim((string) env('ENV_POINT_URL', ''), '/');
 
@@ -56,7 +60,7 @@ class ApiController extends Controller
         }
 
         try {
-            $request = Http::acceptJson()->asJson();
+            $request = Http::acceptJson()->asJson()->withHeaders($headers);
             $response = $method === 'POST'
                 ? $request->post($baseUrl . '/api/v1' . $path, $payload)
                 : $request->get($baseUrl . '/api/v1' . $path);
@@ -69,8 +73,14 @@ class ApiController extends Controller
             ], 502);
         }
 
-        return response($response->body(), $response->status())
+        $proxied = response($response->body(), $response->status())
             ->header('Content-Type', $response->header('Content-Type', 'application/json'));
+
+        if ($response->header('Idempotent-Replayed') !== '') {
+            $proxied->header('Idempotent-Replayed', $response->header('Idempotent-Replayed'));
+        }
+
+        return $proxied;
     }
 
     // Récupérer tous les événements
