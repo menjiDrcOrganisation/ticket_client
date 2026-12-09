@@ -2032,6 +2032,7 @@
     let pollInFlight = false;
     let pollingSessionId = 0;
     let recapConfirmed = false;
+    let validationInFlight = false;
     let currentBuyerName = '';
     const ticketSelectorState = {};
     let selectedTicketId = null;
@@ -2583,10 +2584,34 @@
             return;
         }
 
+        // Double clic, ou clic pendant qu'un lancement est déjà en route : un seul POST à la fois.
+        if (validationInFlight) {
+            return;
+        }
+        validationInFlight = true;
+
         setAcheterDisabled(true);
         setLoading(btnConfirmerRecap, true, 'Traitement...');
 
         try {
+            // Le serveur fait foi : on ne relance un paiement que si la commande est réellement payable.
+            // Sinon (paiement déjà envoyé, déjà payée…) on suit simplement la confirmation, sans POST.
+            const recap = await apiGet(`${API_BASE}/transactions/${currentReference}/recapitulatif`).catch(() => null);
+            if (recap && !recap.can_pay) {
+                const statut = recap.transaction?.statut;
+                if (statut === 'paiement_en_cours') {
+                    handleValiderPaiementError({ code: 'active_payment' });
+                    return;
+                }
+                if (statut === 'paye' || statut === 'paye_sans_billet') {
+                    handleValiderPaiementError({ code: 'already_paid' });
+                    return;
+                }
+                // Expirée, annulée, en contrôle… : la confirmation donne le bon message.
+                startPollingConfirmation(currentReference);
+                return;
+            }
+
             const data = await apiPost(`${API_BASE}/transactions/${currentReference}/valider-paiement`);
 
             if (data.pending) {
@@ -2596,6 +2621,8 @@
             startPollingConfirmation(currentReference);
         } catch (error) {
             handleValiderPaiementError(error);
+        } finally {
+            validationInFlight = false;
         }
     }
 
@@ -2745,6 +2772,12 @@
                 await chargerRecap(reference);
                 setAcheterDisabled(false);
                 setLoading(btnConfirmerRecap, false);
+                // Le bouton reste utilisable : validerPaiement() revérifie la commande et ne relance
+                // un paiement que si le serveur le permet (sinon il reprend simplement le suivi).
+                setStatus(
+                    'Nous n\'avons pas encore reçu la confirmation de votre opérateur. Si vous avez validé sur votre téléphone, ne payez pas une deuxième fois : cliquez à nouveau pour vérifier.',
+                    'warning'
+                );
                 pollInFlight = false;
                 return;
             }
