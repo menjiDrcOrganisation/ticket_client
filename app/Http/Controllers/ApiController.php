@@ -92,7 +92,7 @@ class ApiController extends Controller
 
         if ($response->successful()) {
             $data = $response->json();
-            dd($data);  
+            
             return view('evenements', ['evenements' => $data['data']]);
         } else {
             return view('evenements', ['evenements' => [], 'error' => 'Impossible de récupérer les données']);
