@@ -1288,7 +1288,18 @@
                         return [$item['key'] => $item['label']];
                     });
 
-                $availableCategories = $categoryStats->keys()->values();
+                $availableCategories = $categoryStats->keys()
+                    ->filter(function ($categoryKey) {
+                        return !in_array(strtolower(trim($categoryKey)), [
+                            'all',
+                            'tous',
+                            'toutes',
+                            'tout',
+                            'type non renseigne',
+                        ], true);
+                    })
+                    ->unique()
+                    ->values();
 
                 $statusMap = collect($evenements ?? [])->map(function ($eventItem) {
                     $today = now()->startOfDay();
@@ -1321,7 +1332,7 @@
                 <div class="filter-section">
                     <div class="filter-group">
                         <div class="filter-inline-row">
-                            <div class="filter-badges" id="category-badges">
+                            {{-- <div class="filter-badges" id="category-badges">
                                 <button type="button" class="filter-badge active" data-category="all"><i data-lucide="sparkles" class="filter-badge-icon"></i>Toutes<span class="filter-badge-count">{{ collect($evenements ?? [])->count() }}</span></button>
                                 @foreach($availableCategories as $categoryKey)
                                     <button type="button" class="filter-badge" data-category="{{ $categoryKey }}">
@@ -1330,7 +1341,7 @@
                                         <span class="filter-badge-count">{{ $categoryStats[$categoryKey] ?? 0 }}</span>
                                     </button>
                                 @endforeach
-                            </div>
+                            </div> --}}
 
                             <div class="status-badges" id="status-badges">
                                 <button type="button" class="filter-badge active" data-status="all"><i data-lucide="list" class="filter-badge-icon"></i>Tous<span class="filter-badge-count">{{ collect($evenements ?? [])->count() }}</span></button>
