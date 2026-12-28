@@ -2787,12 +2787,6 @@
                 if (sessionId !== pollingSessionId) {
                     return;
                 }
-                console.log('[Verification] Reponse confirmation', {
-                    reference,
-                    data,
-                    statut: data?.statut,
-                    downloadUrl: data?.download_url,
-                });
                 handleConfirmationStatus(data, reference);
             } catch (error) {
                 console.error('[Verification] Erreur confirmation', {

@@ -4,9 +4,29 @@ namespace App\Http\Controllers;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\PendingRequest;
 
 class ApiController extends Controller
 {
+    private function baseUrl(): string
+    {
+        return rtrim((string) config('services.backoffice.url'), '/');
+    }
+
+    /**
+     * Client HTTP vers le back-office (certificat TLS toujours vérifié). L'IP de l'acheteur est transmise avec le
+     * secret partagé pour que la limite de requêtes s'applique à chaque acheteur, et non à tout le site.
+     */
+    private function backoffice(array $headers = []): PendingRequest
+    {
+        $secret = (string) config('services.backoffice.proxy_secret');
+        if ($secret !== '') {
+            $headers += ['X-Kimia-Client-Ip' => (string) request()->ip(), 'X-Kimia-Proxy-Secret' => $secret];
+        }
+
+        return Http::withHeaders($headers);
+    }
+
     public function initierTransaction(Request $request)
     {
         // Clé d'idempotence du navigateur : relayée si son format est valide (le backend la contrôle aussi).
@@ -50,7 +70,7 @@ class ApiController extends Controller
 
     private function proxyTransactionApi(string $method, string $path, array $payload = [], array $headers = [])
     {
-        $baseUrl = rtrim((string) env('ENV_POINT_URL', ''), '/');
+        $baseUrl = $this->baseUrl();
 
         if ($baseUrl === '') {
             return response()->json([
@@ -60,7 +80,7 @@ class ApiController extends Controller
         }
 
         try {
-            $request = Http::acceptJson()->asJson()->withHeaders($headers);
+            $request = $this->backoffice($headers)->acceptJson()->asJson();
             $response = $method === 'POST'
                 ? $request->post($baseUrl . '/api/v1' . $path, $payload)
                 : $request->get($baseUrl . '/api/v1' . $path);
@@ -86,9 +106,7 @@ class ApiController extends Controller
     // Récupérer tous les événements
     public function getEvenements()
     {
-        $response = http::withOptions([
-    'verify' => false,
-])->get(env('ENV_POINT_URL') . "/api/v1/evenements");
+        $response = $this->backoffice()->get($this->baseUrl() . '/api/v1/evenements');
 
         if ($response->successful()) {
             $data = $response->json();
@@ -101,9 +119,7 @@ class ApiController extends Controller
     // Récupérer un événement spécifique via short_url
     public function getEvenement($short_url)
     {
-        $response = Http::withOptions   ([
-    'verify' => false,
-])->get(env('ENV_POINT_URL') . "/api/v1/evenements/{$short_url}");
+        $response = $this->backoffice()->get($this->baseUrl() . '/api/v1/evenements/' . rawurlencode($short_url));
 
         if ($response->successful()) {
             $data = $response->json();
@@ -132,13 +148,11 @@ public function sendDemandeEvenement(Request $request)
     ]);
 
     try {
-        $response = Http::withOptions([
-            'verify' => false,
-        ])->attach(
+        $response = $this->backoffice()->attach(
             'affiche',
             $request->file('affiche') ? file_get_contents($request->file('affiche')->getRealPath()) : null,
             $request->file('affiche') ? $request->file('affiche')->getClientOriginalName() : null
-        )->post(env('ENV_POINT_URL') . "/api/v1/demande-evenement", [
+        )->post($this->baseUrl() . '/api/v1/demande-evenement', [
             'nom_evenement' => $validated['nom_evenement'],
             'contact_organisateur' => $validated['contact_organisateur'],
             'description' => $validated['description'],
@@ -163,7 +177,7 @@ public function telechargerBilletParCode(Request $request)
         'transaction_reference' => 'required|string|max:100',
     ]);
 
-    $baseUrl = rtrim((string) env('ENV_POINT_URL', ''), '/');
+    $baseUrl = $this->baseUrl();
     $reference = strtoupper(trim($validated['transaction_reference']));
 
     if ($baseUrl === '') {
@@ -171,9 +185,7 @@ public function telechargerBilletParCode(Request $request)
     }
 
     try {
-        $confirmationResponse = Http::withOptions([
-            'verify' => false,
-        ])->get($baseUrl . '/api/v1/transactions/' . rawurlencode($reference) . '/confirmation');
+        $confirmationResponse = $this->backoffice()->get($baseUrl . '/api/v1/transactions/' . rawurlencode($reference) . '/confirmation');
 
         $confirmationData = $confirmationResponse->json();
 
