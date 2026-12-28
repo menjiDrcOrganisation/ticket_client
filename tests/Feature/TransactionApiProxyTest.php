@@ -52,4 +52,40 @@ class TransactionApiProxyTest extends TestCase
                 && str_ends_with($request->url(), '/api/v1/transactions/TX-UNKNOWN/recapitulatif');
         });
     }
+
+    public function test_idempotency_key_is_forwarded_and_replay_header_preserved(): void
+    {
+        $cle = '6f1c2b8e-4a7d-4e3b-9c1a-2d5e8f0a7b31';
+        Http::fake([
+            '*' => Http::response(['status' => true, 'transaction' => ['reference' => 'TX-123']], 200, ['Idempotent-Replayed' => 'true']),
+        ]);
+
+        $this->postJson('/api/v1/transactions/initier', ['type_billet' => 2], ['Idempotency-Key' => $cle])
+            ->assertOk()
+            ->assertHeader('Idempotent-Replayed', 'true');
+
+        Http::assertSent(fn (ClientRequest $request) => $request->hasHeader('Idempotency-Key', $cle));
+    }
+
+    public function test_malformed_idempotency_key_is_not_forwarded(): void
+    {
+        Http::fake(['*' => Http::response(['status' => true, 'transaction' => ['reference' => 'TX-1']], 201)]);
+
+        $this->postJson('/api/v1/transactions/initier', ['type_billet' => 2], ['Idempotency-Key' => "abc\r\nX-Injected: 1"])
+            ->assertCreated()
+            ->assertHeaderMissing('Idempotent-Replayed');
+
+        Http::assertSent(fn (ClientRequest $request) => ! $request->hasHeader('Idempotency-Key'));
+    }
+
+    public function test_payment_conflict_code_is_passed_through_to_the_browser(): void
+    {
+        Http::fake([
+            '*' => Http::response(['status' => false, 'code' => 'active_payment', 'message' => 'Un paiement est déjà en cours.'], 409),
+        ]);
+
+        $this->postJson('/api/v1/transactions/TX-123/valider-paiement')
+            ->assertStatus(409)
+            ->assertJsonPath('code', 'active_payment');
+    }
 }

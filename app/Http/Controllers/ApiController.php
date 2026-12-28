@@ -9,6 +9,10 @@ class ApiController extends Controller
 {
     public function initierTransaction(Request $request)
     {
+        // Clé d'idempotence du navigateur : relayée si son format est valide (le backend la contrôle aussi).
+        $cle = (string) $request->header('Idempotency-Key', '');
+        $headers = preg_match('/^[A-Za-z0-9_\-]{8,64}$/', $cle) ? ['Idempotency-Key' => $cle] : [];
+
         return $this->proxyTransactionApi('POST', '/transactions/initier', $request->only([
             'type_billet',
             'nombre_reel',
@@ -17,7 +21,7 @@ class ApiController extends Controller
             'service',
             'id_evenement',
             'devise',
-        ]));
+        ]), $headers);
     }
 
     public function getRecapitulatifTransaction(string $reference)
@@ -44,7 +48,7 @@ class ApiController extends Controller
         );
     }
 
-    private function proxyTransactionApi(string $method, string $path, array $payload = [])
+    private function proxyTransactionApi(string $method, string $path, array $payload = [], array $headers = [])
     {
         $baseUrl = rtrim((string) env('ENV_POINT_URL', ''), '/');
 
@@ -56,7 +60,7 @@ class ApiController extends Controller
         }
 
         try {
-            $request = Http::acceptJson()->asJson();
+            $request = Http::acceptJson()->asJson()->withHeaders($headers);
             $response = $method === 'POST'
                 ? $request->post($baseUrl . '/api/v1' . $path, $payload)
                 : $request->get($baseUrl . '/api/v1' . $path);
@@ -69,8 +73,14 @@ class ApiController extends Controller
             ], 502);
         }
 
-        return response($response->body(), $response->status())
+        $proxied = response($response->body(), $response->status())
             ->header('Content-Type', $response->header('Content-Type', 'application/json'));
+
+        if ($response->header('Idempotent-Replayed') !== '') {
+            $proxied->header('Idempotent-Replayed', $response->header('Idempotent-Replayed'));
+        }
+
+        return $proxied;
     }
 
     // Récupérer tous les événements
@@ -82,6 +92,7 @@ class ApiController extends Controller
 
         if ($response->successful()) {
             $data = $response->json();
+            
             return view('evenements', ['evenements' => $data['data']]);
         } else {
             return view('evenements', ['evenements' => [], 'error' => 'Impossible de récupérer les données']);
@@ -111,39 +122,64 @@ class ApiController extends Controller
 
 public function sendDemandeEvenement(Request $request)
 {
-    // Validation
     $validated = $request->validate([
         'nom_evenement' => 'required|string|max:255',
         'contact_organisateur' => 'required|string|max:255',
         'description' => 'required|string',
         'type_evenement' => 'required|string|max:255',
-        'affiche' => 'nullable|image', 
-        'statut' => 'required',
+        'affiche' => 'nullable|image|max:5120',
+        'statut' => 'nullable|string|max:255',
     ]);
 
+    $baseUrl = rtrim((string) env('ENV_POINT_URL', ''), '/');
+    if ($baseUrl === '') {
+        return redirect()->route('demandeEvenement.create')
+            ->withInput()
+            ->with('error', 'Configuration API manquante.');
+    }
+
+    $payload = [
+        'nom_evenement' => $validated['nom_evenement'],
+        'contact_organisateur' => $validated['contact_organisateur'],
+        'description' => $validated['description'],
+        'type_evenement' => $validated['type_evenement'],
+        'statut' => $validated['statut'] ?? 'en_attente',
+    ];
+
     try {
-        $response = Http::withOptions([
+        $http = Http::withOptions([
             'verify' => false,
-        ])->attach(
-            'affiche',
-            $request->file('affiche') ? file_get_contents($request->file('affiche')->getRealPath()) : null,
-            $request->file('affiche') ? $request->file('affiche')->getClientOriginalName() : null
-        )->post(env('ENV_POINT_URL') . "/api/v1/demande-evenement", [
-            'nom_evenement' => $validated['nom_evenement'],
-            'contact_organisateur' => $validated['contact_organisateur'],
-            'description' => $validated['description'],
-            'type_evenement' => $validated['type_evenement'],
-            'statut' => $validated['statut'],
         ]);
 
+        $file = $request->file('affiche');
+        $response = $file
+            ? $http->attach(
+                'affiche',
+                fopen($file->getRealPath(), 'rb'),
+                $file->getClientOriginalName(),
+                ['Content-Type' => $file->getMimeType()]
+            )->post($baseUrl . '/api/v1/demande-evenement', $payload)
+            : $http->asJson()->post($baseUrl . '/api/v1/demande-evenement', $payload);
+
         if ($response->successful()) {
-            return redirect()->back()->with('success', 'Demande envoyée avec succès, vous serez contacté dans les plus brefs délais');
-        } else {
-            return redirect()->back()->with('error', 'Erreur lors de l\'envoi.');
+            return redirect()->route('demandeEvenement.create')
+                ->with('success', 'Demande envoyée avec succès, vous serez contacté dans les plus brefs délais');
         }
 
-    } catch (\Exception $e) {
-        return redirect()->back()->with('error', 'Exception rencontrée.');
+        $responseData = $response->json();
+        $message = is_array($responseData) && !empty($responseData['message'])
+            ? $responseData['message']
+            : 'Impossible d\'envoyer la demande pour le moment.';
+
+        return redirect()->route('demandeEvenement.create')
+            ->withInput()
+            ->with('error', $message);
+    } catch (\Throwable $exception) {
+        report($exception);
+
+        return redirect()->route('demandeEvenement.create')
+            ->withInput()
+            ->with('error', 'Impossible d\'envoyer la demande pour le moment.');
     }
 }
 

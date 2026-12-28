@@ -178,7 +178,7 @@
 
         <div>
             <label class="block font-semibold text-gray-700 mb-1">Nom de l'événement *</label>
-            <input type="text" name="nom_evenement" value="{{ old('nom_evenement') }}"
+            <input type="text" name="nom_evenement" value="{{ old('nom_evenement') }}" required
                    class="w-full border border-gray-300 rounded p-2">
             @error('nom_evenement')
                 <p class="text-red-600 text-sm mt-1">{{ $message }}</p>
@@ -196,7 +196,7 @@
 
        <div>
             <label class="block font-semibold text-gray-700 mb-1">Type d'événement *</label>
-            <select name="type_evenement" class="w-full border border-gray-300 rounded p-2">
+            <select name="type_evenement" required class="w-full border border-gray-300 rounded p-2">
                 <option value="">-- Choisir --</option>
                 <option value="Concert" {{ old('type_evenement') == 'Concert' ? 'selected' : '' }}>Concert</option>
                 <option value="Conférence" {{ old('type_evenement') == 'Conférence' ? 'selected' : '' }}>Conférence</option>
@@ -212,7 +212,7 @@
 
         <div>
             <label class="block font-semibold text-gray-700 mb-1">Description *</label>
-            <textarea name="description" rows="4"
+            <textarea name="description" rows="4" required
                       class="w-full border border-gray-300 rounded p-2">{{ old('description') }}</textarea>
             @error('description')
                 <p class="text-red-600 text-sm mt-1">{{ $message }}</p>
@@ -221,7 +221,7 @@
 
         <div>
             <label class="block font-semibold text-gray-700 mb-1">Affiche (Image)</label>
-            <input type="file" name="affiche" class="w-full border border-gray-300 rounded p-2">
+            <input type="file" name="affiche" accept="image/jpeg,image/png,image/webp" class="w-full border border-gray-300 rounded p-2">
             @error('affiche')
                 <p class="text-red-600 text-sm mt-1">{{ $message }}</p>
             @enderror
@@ -249,6 +249,17 @@
 
 <script>
     lucide.createIcons();
+
+    const demandeForm = document.querySelector('form[action="{{ route('demandeEvenement.send') }}"]');
+    if (demandeForm) {
+        demandeForm.addEventListener('submit', () => {
+            const submitButton = demandeForm.querySelector('button[type="submit"]');
+            if (submitButton) {
+                submitButton.disabled = true;
+                submitButton.textContent = 'Envoi en cours...';
+            }
+        });
+    }
 
     const menuToggle = document.getElementById('menu-toggle');
     const mobileMenu = document.getElementById('mobile-menu');

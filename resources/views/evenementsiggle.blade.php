@@ -1987,7 +1987,10 @@
     const STORAGE_KEY = 'pending_transaction_reference';
     const THEME_STORAGE_KEY = 'kimia_ticket_theme';
     const POLLING_INTERVAL_MS = 4000;
+    const POLLING_SLOW_INTERVAL_MS = 8000; // après la première minute : le serveur ne réinterroge le fournisseur que toutes les 15 s
+    const POLLING_SLOWDOWN_AFTER_MS = 60000;
     const POLLING_TIMEOUT_MS = 180000;
+    const IDEMPOTENCY_STORAGE_KEY = 'pending_purchase_idempotency';
 
     function applyTheme(theme) {
         const isLight = theme === 'light';
@@ -2037,6 +2040,7 @@
     let pollInFlight = false;
     let pollingSessionId = 0;
     let recapConfirmed = false;
+    let validationInFlight = false;
     let currentBuyerName = '';
     const ticketSelectorState = {};
     let selectedTicketId = null;
@@ -2296,6 +2300,50 @@
         localStorage.removeItem(STORAGE_KEY);
     }
 
+    // ====== IDEMPOTENCE ======
+    // Une clé par demande d'achat : réutilisée tant que la demande est identique (double clic, renvoi après
+    // timeout ou erreur réseau) pour que le serveur ne crée qu'une seule commande ; nouvelle clé si la
+    // demande change ou après un état final (payé, échoué, expiré).
+    function generateIdempotencyKey() {
+        if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+            return window.crypto.randomUUID();
+        }
+        const bytes = new Uint8Array(16);
+        window.crypto.getRandomValues(bytes);
+        return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function getIdempotencyKey(payload) {
+        const fingerprint = JSON.stringify(payload);
+        try {
+            const saved = JSON.parse(sessionStorage.getItem(IDEMPOTENCY_STORAGE_KEY) || 'null');
+            if (saved && saved.fingerprint === fingerprint && saved.key) {
+                return saved.key;
+            }
+        } catch (e) {
+            // valeur illisible : on repart sur une nouvelle clé
+        }
+        const key = generateIdempotencyKey();
+        sessionStorage.setItem(IDEMPOTENCY_STORAGE_KEY, JSON.stringify({ fingerprint, key }));
+        return key;
+    }
+
+    function clearIdempotencyKey() {
+        sessionStorage.removeItem(IDEMPOTENCY_STORAGE_KEY);
+    }
+
+    // Fin de parcours (payé, échoué, expiré…) : le prochain achat repart de zéro.
+    function endPurchase() {
+        clearPendingReference();
+        clearIdempotencyKey();
+    }
+
+    function escapeHtml(value) {
+        return String(value ?? '').replace(/[&<>"']/g, (c) => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[c]));
+    }
+
     function normalizePhoneNumber(raw) {
         const value = String(raw || '').trim();
         let digits = value.replace(/\D/g, '');
@@ -2357,19 +2405,19 @@
             <div class="recap-grid">
                 <div class="recap-field md:col-span-2">
                     <span class="recap-label">Acheteur</span>
-                    <div class="recap-value">${acheteur}</div>
+                    <div class="recap-value">${escapeHtml(acheteur)}</div>
                 </div>
                 <div class="recap-field">
                     <span class="recap-label">Type de billet</span>
-                    <div class="recap-value">${type}</div>
+                    <div class="recap-value">${escapeHtml(type)}</div>
                 </div>
                 <div class="recap-field">
                     <span class="recap-label">Quantite</span>
-                    <div class="recap-value">${quantite}</div>
+                    <div class="recap-value">${escapeHtml(quantite)}</div>
                 </div>
                 <div class="recap-field md:col-span-2">
                     <span class="recap-label">Total à payer</span>
-                    <div class="recap-value recap-total">${total} ${devise}</div>
+                    <div class="recap-value recap-total">${escapeHtml(total)} ${escapeHtml(devise)}</div>
                 </div>
             </div>
         `;
@@ -2380,12 +2428,21 @@
 
     }
 
-    async function apiPost(url, body) {
+    // L'erreur porte le code métier du serveur (active_payment, already_paid, under_review…) et le statut HTTP.
+    function apiError(response, data) {
+        const error = new Error(data.message || 'Erreur API');
+        error.code = data.code || null;
+        error.httpStatus = response.status;
+        return error;
+    }
+
+    async function apiPost(url, body, extraHeaders = {}) {
         const response = await fetch(url, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'Accept': 'application/json'
+                'Accept': 'application/json',
+                ...extraHeaders
             },
             body: JSON.stringify(body || {})
         });
@@ -2393,7 +2450,7 @@
         const data = await response.json().catch(() => ({}));
 
         if (!response.ok || data.status === false) {
-            throw new Error(data.message || 'Erreur API');
+            throw apiError(response, data);
         }
 
         return data;
@@ -2409,15 +2466,16 @@
         const data = await response.json().catch(() => ({}));
 
         if (!response.ok || data.status === false) {
-            throw new Error(data.message || 'Erreur API');
+            throw apiError(response, data);
         }
 
         return data;
     }
 
     function stopPolling() {
+        pollingSessionId++; // invalide toute vérification en cours ou programmée
         if (pollTimer) {
-            clearInterval(pollTimer);
+            clearTimeout(pollTimer);
             pollTimer = null;
         }
         pollInFlight = false;
@@ -2481,7 +2539,22 @@
                 devise: form.devise_display.value
             };
 
-            const data = await apiPost(`${API_BASE}/transactions/initier`, payload);
+            // Même demande renvoyée (double clic, réseau coupé) = même clé = même commande côté serveur.
+            let data;
+            try {
+                data = await apiPost(`${API_BASE}/transactions/initier`, payload, {
+                    'Idempotency-Key': getIdempotencyKey(payload)
+                });
+            } catch (error) {
+                if (error.code === 'idempotency_conflict') {
+                    clearIdempotencyKey();
+                    data = await apiPost(`${API_BASE}/transactions/initier`, payload, {
+                        'Idempotency-Key': getIdempotencyKey(payload)
+                    });
+                } else {
+                    throw error;
+                }
+            }
             const tx = data.transaction || {};
 
             if (!tx.reference) {
@@ -2518,10 +2591,34 @@
             return;
         }
 
+        // Double clic, ou clic pendant qu'un lancement est déjà en route : un seul POST à la fois.
+        if (validationInFlight) {
+            return;
+        }
+        validationInFlight = true;
+
         setAcheterDisabled(true);
         setLoading(btnConfirmerRecap, true, 'Traitement...');
 
         try {
+            // Le serveur fait foi : on ne relance un paiement que si la commande est réellement payable.
+            // Sinon (paiement déjà envoyé, déjà payée…) on suit simplement la confirmation, sans POST.
+            const recap = await apiGet(`${API_BASE}/transactions/${currentReference}/recapitulatif`).catch(() => null);
+            if (recap && !recap.can_pay) {
+                const statut = recap.transaction?.statut;
+                if (statut === 'paiement_en_cours') {
+                    handleValiderPaiementError({ code: 'active_payment' });
+                    return;
+                }
+                if (statut === 'paye' || statut === 'paye_sans_billet') {
+                    handleValiderPaiementError({ code: 'already_paid' });
+                    return;
+                }
+                // Expirée, annulée, en contrôle… : la confirmation donne le bon message.
+                startPollingConfirmation(currentReference);
+                return;
+            }
+
             const data = await apiPost(`${API_BASE}/transactions/${currentReference}/valider-paiement`);
 
             if (data.pending) {
@@ -2530,27 +2627,77 @@
 
             startPollingConfirmation(currentReference);
         } catch (error) {
-            setStatus(`Le paiement n'a pas pu etre lance: ${error.message}`, 'error');
+            handleValiderPaiementError(error);
+        } finally {
+            validationInFlight = false;
+        }
+    }
 
-            if (/expiree|introuvable/i.test(error.message)) {
-                clearPendingReference();
+    // Les 409 ne sont pas des pannes : ils protègent le client d'un double débit.
+    function handleValiderPaiementError(error) {
+        switch (error.code) {
+            case 'active_payment':
+                // Une demande est déjà sur le téléphone du client : on suit son résultat, sans en renvoyer une autre.
+                setStatus('Un paiement est déjà en cours. Validez-le sur votre téléphone, nous suivons sa confirmation.', 'progress');
+                setLoading(btnConfirmerRecap, true, 'Vérification...');
+                startPollingConfirmation(currentReference);
+                return;
+
+            case 'already_paid':
+                setStatus('Cette commande est déjà payée. Récupération de votre billet...', 'success');
+                setLoading(btnConfirmerRecap, true, 'Génération du billet...');
+                startPollingConfirmation(currentReference);
+                return;
+
+            case 'under_review':
+                showUnderReview();
+                return;
+
+            case 'expired':
+            case 'not_payable':
+            case 'stock_released':
+            case 'not_found':
+                endPurchase();
                 resetTransactionUi();
                 currentReference = null;
-            }
+                setStatus(`${error.message}`, 'error');
+                setAcheterDisabled(false);
+                setLoading(btnConfirmerRecap, false);
+                return;
 
-            setAcheterDisabled(false);
-            setLoading(btnConfirmerRecap, false);
+            default:
+                setStatus(`Le paiement n'a pas pu être lancé : ${error.message}`, 'error');
+                setAcheterDisabled(false);
+                setLoading(btnConfirmerRecap, false);
         }
+    }
+
+    // Paiement reçu mais incohérent : surtout ne pas proposer de repayer.
+    function showUnderReview() {
+        stopPolling();
+        endPurchase();
+        setAcheterDisabled(false);
+        setLoading(btnConfirmerRecap, false);
+        if (btnConfirmerRecap) btnConfirmerRecap.style.display = 'none';
+        setStatus(
+            `Un paiement a été reçu pour cette commande et est en cours de vérification. Ne payez pas une deuxième fois : contactez le support avec votre référence ${currentReference || ''}.`,
+            'warning'
+        );
     }
 
     function handleConfirmationStatus(data, reference) {
         const statut = data.statut;
         const downloadUrl = data.download_url;
 
+        if (data.en_controle) {
+            showUnderReview();
+            return;
+        }
+
         if (statut === 'paye' && downloadUrl) {
             stopPolling();
             currentDownloadUrl = downloadUrl;
-            clearPendingReference();
+            endPurchase();
 
             highlightDownloadAction();
             setAcheterDisabled(false);
@@ -2571,15 +2718,44 @@
 
         if (statut === 'echoue') {
             stopPolling();
-            clearPendingReference();
+            endPurchase();
             setAcheterDisabled(false);
             setLoading(btnConfirmerRecap, false);
             if (btnConfirmerRecap) btnConfirmerRecap.style.display = 'block';
-            setStatus('Le paiement a echoue. Vous pouvez relancer un nouvel achat.', 'error');
+            setStatus('Le paiement a échoué. Vous pouvez relancer un nouvel achat.', 'error');
             return;
         }
 
-        if (statut === 'en_attente' || statut === 'paiement_en_cours') {
+        if (statut === 'expire' || statut === 'annule' || statut === 'rembourse') {
+            stopPolling();
+            endPurchase();
+            resetTransactionUi();
+            currentReference = null;
+            setAcheterDisabled(false);
+            setStatus(
+                statut === 'expire'
+                    ? 'Le délai de paiement est dépassé : vos places ont été libérées. Vous pouvez recommencer votre achat.'
+                    : 'Cette commande n\'est plus active.',
+                'warning'
+            );
+            return;
+        }
+
+        // Commande créée mais paiement jamais lancé (page rechargée avant le clic sur « Payer ») :
+        // rien à suivre, on rend la main au client. Après un clic, le serveur passe immédiatement en paiement_en_cours.
+        if (statut === 'en_attente') {
+            stopPolling();
+            setAcheterDisabled(false);
+            if (btnConfirmerRecap) {
+                btnConfirmerRecap.style.display = 'block';
+                setLoading(btnConfirmerRecap, false);
+            }
+            openRecapModal();
+            setStatus('Votre commande est réservée. Confirmez le récapitulatif pour lancer le paiement.', 'info');
+            return;
+        }
+
+        if (statut === 'paiement_en_cours') {
             setLoading(btnConfirmerRecap, true, 'Vérification...');
             return;
         }
@@ -2603,6 +2779,12 @@
                 await chargerRecap(reference);
                 setAcheterDisabled(false);
                 setLoading(btnConfirmerRecap, false);
+                // Le bouton reste utilisable : validerPaiement() revérifie la commande et ne relance
+                // un paiement que si le serveur le permet (sinon il reprend simplement le suivi).
+                setStatus(
+                    'Nous n\'avons pas encore reçu la confirmation de votre opérateur. Si vous avez validé sur votre téléphone, ne payez pas une deuxième fois : cliquez à nouveau pour vérifier.',
+                    'warning'
+                );
                 pollInFlight = false;
                 return;
             }
@@ -2630,11 +2812,21 @@
             }
         };
 
+        // Une vérification à la fois, espacées après la première minute.
+        const scheduleNext = () => {
+            if (sessionId !== pollingSessionId) {
+                return;
+            }
+            const elapsed = Date.now() - pollStartedAt;
+            const delay = elapsed > POLLING_SLOWDOWN_AFTER_MS ? POLLING_SLOW_INTERVAL_MS : POLLING_INTERVAL_MS;
+            pollTimer = setTimeout(async () => {
+                await checkStatus();
+                scheduleNext();
+            }, delay);
+        };
+
         await checkStatus();
-        if (sessionId !== pollingSessionId) {
-            return;
-        }
-        pollTimer = setInterval(checkStatus, POLLING_INTERVAL_MS);
+        scheduleNext();
     }
 
     function reprendreApresRefresh() {
