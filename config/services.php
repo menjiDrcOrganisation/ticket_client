@@ -2,6 +2,12 @@
 
 return [
 
+    // Back-office Kimia (API). KIMIA_PROXY_SECRET : même valeur que dans le .env du back-office.
+    'backoffice' => [
+        'url' => env('ENV_POINT_URL'),
+        'proxy_secret' => env('KIMIA_PROXY_SECRET'),
+    ],
+
     /*
     |--------------------------------------------------------------------------
     | Third Party Services
