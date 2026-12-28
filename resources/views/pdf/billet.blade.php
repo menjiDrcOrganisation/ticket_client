@@ -316,8 +316,13 @@
 <div class="boarding-ticket">
     <!-- En-tête avec image d'affiche en fond (cover + center) -->
     @php
-        $hasPoster = !empty($ticket['photo_affiche']);
-        $posterUrl = $hasPoster ? (env('ENV_POINT_URL') . '/storage/app/public/' . $ticket['photo_affiche']) : '';
+        $hasPoster = !empty($ticket['poster_url']) || !empty($ticket['photo_affiche']);
+        $posterUrl = $ticket['poster_url']
+            ?? (!empty($ticket['photo_affiche'])
+                ? (preg_match('#^https?://#i', $ticket['photo_affiche'])
+                    ? $ticket['photo_affiche']
+                    : rtrim((string) env('ENV_POINT_URL', ''), '/') . '/storage/app/public/' . ltrim($ticket['photo_affiche'], '/'))
+                : '');
     @endphp
 
     <div class="pass-header" 
@@ -341,7 +346,7 @@
             <i class="fas fa-arrow-right"></i>
         </div>
         <div class="location">
-            <div class="location-code">{{$ticket['event_name']}}</div>
+            <div class="location-code">{{ $ticket['event_name'] ?? 'ÉVÉNEMENT' }}</div>
             <div class="location-city">{{ $ticket['gate_info'] ?? 'Scannez QR' }}</div>
         </div>
     </div>
